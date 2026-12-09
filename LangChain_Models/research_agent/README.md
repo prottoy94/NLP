@@ -1,15 +1,3 @@
----
-title: Research Paper Agent
-emoji: 📚
-colorFrom: yellow
-colorTo: blue
-sdk: gradio
-sdk_version: 6.33.0
-python_version: "3.11"
-app_file: app.py
-pinned: false
----
-
 # 📚 Research Paper Agent
 
 An AI agent that searches arXiv, reads papers, writes structured summaries, answers questions,

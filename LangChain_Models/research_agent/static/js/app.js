@@ -29,6 +29,16 @@ const changeFolderLabel = document.getElementById("change-folder-label");
 const openFolderButton = document.getElementById("open-folder-button");
 const openFolderLabel = document.getElementById("open-folder-label");
 
+const historyCard = document.getElementById("history-card");
+const uploadCard = document.getElementById("upload-card");
+const deleteHint = document.getElementById("delete-hint");
+
+const unlockDialog = document.getElementById("unlock-dialog");
+const unlockForm = document.getElementById("unlock-form");
+const unlockInput = document.getElementById("unlock-input");
+const unlockStatus = document.getElementById("unlock-status");
+const unlockCancel = document.getElementById("unlock-cancel");
+
 const historyList = document.getElementById("history-list");
 const notesList = document.getElementById("notes-list");
 const papersList = document.getElementById("papers-list");
@@ -54,6 +64,10 @@ let selectedPaper = null;
 
 // The provider chosen in the dropdown.
 let currentProvider = "gemini";
+
+// Providers that need the password, and whether this visitor has unlocked the app.
+let lockedProviders = [];
+let isOwner = true;
 
 // The saved download folder (so Cancel can put it back).
 let savedFolder = "";
@@ -308,13 +322,23 @@ function makeProviderOption(provider) {
     textBox.appendChild(makeSpan("option-model", info.model));
     button.appendChild(textBox);
 
-    const check = makeIcon("check", "small");
-    check.classList.add("option-check");
-    button.appendChild(check);
+    const isLocked = lockedProviders.includes(provider);
+    if (isLocked) {
+        button.appendChild(makeIcon("lock", "small"));
+        button.setAttribute("aria-label", provider + " (private, needs the password)");
+    } else {
+        const check = makeIcon("check", "small");
+        check.classList.add("option-check");
+        button.appendChild(check);
+    }
 
     button.addEventListener("click", () => {
-        setProvider(provider);
         closeMenu();
+        if (isLocked) {
+            openUnlockDialog();
+            return;
+        }
+        setProvider(provider);
         providerButton.focus();
     });
 
@@ -327,6 +351,7 @@ async function loadProviders() {
         const response = await fetch("/api/providers");
         const data = await response.json();
 
+        lockedProviders = data.locked;
         providerMenu.innerHTML = "";
         for (const provider of data.providers) {
             providerMenu.appendChild(makeProviderOption(provider));
@@ -425,15 +450,17 @@ async function loadPapers() {
             item.appendChild(link);
         }
 
-        // 3. The delete button
-        const deleteButton = document.createElement("button");
-        deleteButton.type = "button";
-        deleteButton.className = "delete-button";
-        deleteButton.title = "Delete this paper";
-        deleteButton.setAttribute("aria-label", "Delete " + paper.paper_id);
-        deleteButton.appendChild(makeIcon("trash", "small"));
-        deleteButton.addEventListener("click", () => deletePaper(paper));
-        item.appendChild(deleteButton);
+        // 3. The delete button (owner only)
+        if (isOwner) {
+            const deleteButton = document.createElement("button");
+            deleteButton.type = "button";
+            deleteButton.className = "delete-button";
+            deleteButton.title = "Delete this paper";
+            deleteButton.setAttribute("aria-label", "Delete " + paper.paper_id);
+            deleteButton.appendChild(makeIcon("trash", "small"));
+            deleteButton.addEventListener("click", () => deletePaper(paper));
+            item.appendChild(deleteButton);
+        }
 
         papersList.appendChild(item);
     }
@@ -697,6 +724,10 @@ uploadForm.addEventListener("submit", async (event) => {
 
 // ---------- F. Chat history (saved in SQLite by the backend) ----------
 async function loadThreads() {
+    if (!isOwner) {
+        return;
+    }
+
     try {
         const response = await fetch("/api/threads");
         const data = await response.json();
@@ -826,7 +857,13 @@ async function loadSettings() {
         const response = await fetch("/api/settings");
         const data = await response.json();
 
-        // On the server (Hugging Face) there is no local folder to pick.
+        // Visitors cannot see the chat history, upload or delete papers.
+        isOwner = data.owner;
+        historyCard.classList.toggle("hidden", !isOwner);
+        uploadCard.classList.toggle("hidden", !isOwner);
+        deleteHint.classList.toggle("hidden", !isOwner);
+
+        // On the server (Render) there is no local folder to pick.
         if (data.on_server) {
             folderCard.classList.add("hidden");
             return;
@@ -959,8 +996,47 @@ providerDropdown.addEventListener("keydown", (event) => {
 });
 
 
-// ---------- K. Start ----------
-loadProviders();
-loadSettings();
-refreshSidebar();
-loadThreads();
+// ---------- K. Unlock the private provider (only used on the server) ----------
+function openUnlockDialog() {
+    unlockInput.value = "";
+    unlockStatus.textContent = "";
+    unlockDialog.showModal();
+    unlockInput.focus();
+}
+
+unlockCancel.addEventListener("click", () => unlockDialog.close());
+
+unlockForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+
+    try {
+        const response = await fetch("/api/unlock", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ password: unlockInput.value }),
+        });
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(data.detail || "Could not unlock.");
+        }
+
+        unlockDialog.close();
+        await startApp();
+        setProvider("gemini");
+    } catch (error) {
+        unlockStatus.textContent = error.message;
+        unlockInput.select();
+    }
+});
+
+
+// ---------- L. Start ----------
+async function startApp() {
+    await loadSettings();
+    await loadProviders();
+    refreshSidebar();
+    loadThreads();
+}
+
+startApp();

@@ -2,12 +2,13 @@ import json
 import logging
 import os
 import re
+import secrets
 import sqlite3
 import threading
 import uuid
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -27,10 +28,31 @@ TEMPLATES_DIR = store.BASE_DIR / "templates"
 STATIC_DIR = store.BASE_DIR / "static"
 DB_PATH = store.BASE_DIR / "chat_history.db"
 
-ON_SERVER = os.getenv("SPACE_ID") is not None
+ON_SERVER = os.getenv("RENDER") is not None
+APP_PASSWORD = os.getenv("APP_PASSWORD")
+ACCESS_TOKEN = secrets.token_hex(32)
+PRIVATE_PROVIDERS = ["gemini"]
+PUBLIC_DEFAULT_PROVIDER = "groq"
 
 TITLE_MAX_CHARS = 50
 PAPER_LINE_PATTERN = re.compile(r"^\[Selected paper: [^\]]*\]\n")
+
+
+# ---------------------------------------------------------------------------
+# Step 0: Who is the owner? (on your own PC you are always the owner)
+# ---------------------------------------------------------------------------
+def is_owner(request: Request):
+    if not ON_SERVER:
+        return True
+
+    token = request.cookies.get("access_token", "")
+    return secrets.compare_digest(token.encode(), ACCESS_TOKEN.encode())
+
+
+def owner_only(owner: bool = Depends(is_owner)):
+    if not owner:
+        raise HTTPException(status_code=403, detail="This is private. Unlock it with the password first.")
+
 
 app = FastAPI(title="Research Paper Agent")
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -82,10 +104,14 @@ class FolderRequest(BaseModel):
     path: str
 
 
+class UnlockRequest(BaseModel):
+    password: str
+
+
 # ---------------------------------------------------------------------------
 # Step 3: Helper functions
 # ---------------------------------------------------------------------------
-def check_chat_request(chat_request):
+def check_chat_request(chat_request, owner):
     message = chat_request.message.strip()
     provider = chat_request.provider.lower()
     thread_id = chat_request.thread_id
@@ -97,6 +123,12 @@ def check_chat_request(chat_request):
         raise HTTPException(
             status_code=400,
             detail=f"Unknown provider '{provider}'. Use one of: {', '.join(PROVIDERS)}",
+        )
+
+    if provider in PRIVATE_PROVIDERS and not owner:
+        raise HTTPException(
+            status_code=403,
+            detail=f"{provider} is private. Unlock it with the password or use another provider.",
         )
 
     if not thread_id:
@@ -249,13 +281,34 @@ def index():
 
 
 @app.get("/api/providers")
-def list_providers():
-    return {"providers": PROVIDERS, "default": DEFAULT_PROVIDER}
+def list_providers(owner: bool = Depends(is_owner)):
+    if owner:
+        default_provider = DEFAULT_PROVIDER
+        locked = []
+    else:
+        default_provider = PUBLIC_DEFAULT_PROVIDER
+        locked = PRIVATE_PROVIDERS
+
+    return {"providers": PROVIDERS, "default": default_provider, "locked": locked}
+
+
+@app.post("/api/unlock")
+def unlock(unlock_request: UnlockRequest, response: Response):
+    if not APP_PASSWORD:
+        raise HTTPException(status_code=503, detail="APP_PASSWORD is missing. Add it in the server settings.")
+
+    if not secrets.compare_digest(unlock_request.password.encode(), APP_PASSWORD.encode()):
+        raise HTTPException(status_code=401, detail="Wrong password.")
+
+    response.set_cookie(
+        "access_token", ACCESS_TOKEN, httponly=True, secure=ON_SERVER, samesite="strict"
+    )
+    return {"unlocked": True}
 
 
 @app.post("/api/chat", response_model=ChatResponse)
-def chat(chat_request: ChatRequest):
-    message, provider, thread_id = check_chat_request(chat_request)
+def chat(chat_request: ChatRequest, owner: bool = Depends(is_owner)):
+    message, provider, thread_id = check_chat_request(chat_request, owner)
     agent = get_agent(provider)
 
     try:
@@ -276,8 +329,8 @@ def chat(chat_request: ChatRequest):
 
 
 @app.post("/api/chat/stream")
-def chat_stream(chat_request: ChatRequest):
-    message, provider, thread_id = check_chat_request(chat_request)
+def chat_stream(chat_request: ChatRequest, owner: bool = Depends(is_owner)):
+    message, provider, thread_id = check_chat_request(chat_request, owner)
     agent = get_agent(provider)
 
     events = stream_agent_events(agent, message, thread_id)
@@ -285,12 +338,14 @@ def chat_stream(chat_request: ChatRequest):
 
 
 @app.get("/api/papers")
-def list_papers():
+def list_papers(owner: bool = Depends(is_owner)):
     papers = []
 
     for paper_id, entry in list(store.papers.items()):
         meta = entry["meta"]
         if meta is None:
+            continue
+        if store.is_upload(paper_id) and not owner:
             continue
 
         papers.append(
@@ -307,7 +362,7 @@ def list_papers():
     return {"papers": papers}
 
 
-@app.delete("/api/papers/{paper_id}")
+@app.delete("/api/papers/{paper_id}", dependencies=[Depends(owner_only)])
 def delete_paper(paper_id: str):
     try:
         paper_id = store.normalize_id(paper_id)
@@ -327,7 +382,7 @@ def delete_paper(paper_id: str):
     return {"deleted": paper_id}
 
 
-@app.get("/api/threads")
+@app.get("/api/threads", dependencies=[Depends(owner_only)])
 def list_threads():
     threads = []
 
@@ -343,7 +398,7 @@ def list_threads():
     return {"threads": threads}
 
 
-@app.get("/api/threads/{thread_id}")
+@app.get("/api/threads/{thread_id}", dependencies=[Depends(owner_only)])
 def get_thread(thread_id: str):
     messages = load_conversation(thread_id)
 
@@ -354,11 +409,11 @@ def get_thread(thread_id: str):
 
 
 @app.get("/api/settings")
-def get_settings():
-    return {"download_folder": str(store.PAPERS_DIR), "on_server": ON_SERVER}
+def get_settings(owner: bool = Depends(is_owner)):
+    return {"download_folder": str(store.PAPERS_DIR), "on_server": ON_SERVER, "owner": owner}
 
 
-@app.post("/api/settings/download-folder")
+@app.post("/api/settings/download-folder", dependencies=[Depends(owner_only)])
 def change_download_folder(folder_request: FolderRequest):
     try:
         path = store.set_papers_dir(folder_request.path)
@@ -372,7 +427,7 @@ def change_download_folder(folder_request: FolderRequest):
     return {"download_folder": str(path)}
 
 
-@app.post("/api/settings/open-folder")
+@app.post("/api/settings/open-folder", dependencies=[Depends(owner_only)])
 def open_download_folder():
     if not hasattr(os, "startfile"):
         raise HTTPException(status_code=400, detail="Opening folders only works on Windows.")
@@ -381,7 +436,7 @@ def open_download_folder():
     return {"opened": str(store.PAPERS_DIR)}
 
 
-@app.post("/api/upload")
+@app.post("/api/upload", dependencies=[Depends(owner_only)])
 def upload_paper(file: UploadFile):
     file_bytes = file.file.read()
 
