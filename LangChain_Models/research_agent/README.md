@@ -1,3 +1,12 @@
+---
+title: Research Paper Agent
+emoji: 📚
+colorFrom: yellow
+colorTo: blue
+sdk: docker
+app_port: 7860
+---
+
 # 📚 Research Paper Agent
 
 An AI agent that searches arXiv, reads papers, writes structured summaries, answers questions,
@@ -22,7 +31,7 @@ Built with LangChain `create_agent`, FastAPI and a plain HTML/CSS/JS page.
    ```bash
    pip install -r requirements.txt
    ```
-2. Put your keys in `LangChain_Models/.env`:
+2. Put your keys in `research_agent/.env` (this project's own file, ignored by git):
    ```
    GOOGLE_API_KEY=...       # Gemini chat + embeddings (embeddings are always Gemini)
    GROQ_API_KEY=...         # optional

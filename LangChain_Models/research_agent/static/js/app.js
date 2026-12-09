@@ -21,6 +21,7 @@ const fileChip = document.getElementById("file-chip");
 const fileName = document.getElementById("file-name");
 const fileSize = document.getElementById("file-size");
 
+const folderCard = document.getElementById("folder-card");
 const folderBox = document.getElementById("folder-box");
 const folderInput = document.getElementById("folder-input");
 const changeFolderButton = document.getElementById("change-folder-button");
@@ -824,6 +825,12 @@ async function loadSettings() {
     try {
         const response = await fetch("/api/settings");
         const data = await response.json();
+
+        // On the server (Hugging Face) there is no local folder to pick.
+        if (data.on_server) {
+            folderCard.classList.add("hidden");
+            return;
+        }
 
         savedFolder = data.download_folder;
         folderInput.value = savedFolder;

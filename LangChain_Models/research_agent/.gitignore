@@ -1,3 +1,5 @@
+# API keys - never commit them
+.env
 # Downloaded PDFs are a cache - they can always be re-downloaded from arXiv
 papers/
 # Your own uploaded PDFs (may be private or copyrighted)

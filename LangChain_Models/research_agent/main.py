@@ -27,6 +27,8 @@ TEMPLATES_DIR = store.BASE_DIR / "templates"
 STATIC_DIR = store.BASE_DIR / "static"
 DB_PATH = store.BASE_DIR / "chat_history.db"
 
+ON_SERVER = os.getenv("SPACE_ID") is not None
+
 TITLE_MAX_CHARS = 50
 PAPER_LINE_PATTERN = re.compile(r"^\[Selected paper: [^\]]*\]\n")
 
@@ -353,7 +355,7 @@ def get_thread(thread_id: str):
 
 @app.get("/api/settings")
 def get_settings():
-    return {"download_folder": str(store.PAPERS_DIR)}
+    return {"download_folder": str(store.PAPERS_DIR), "on_server": ON_SERVER}
 
 
 @app.post("/api/settings/download-folder")
