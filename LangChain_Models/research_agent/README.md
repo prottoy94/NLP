@@ -6,6 +6,8 @@ every tool on them.
 
 Built with LangChain `create_agent`, FastAPI and a plain HTML/CSS/JS page.
 
+**🔗 Live demo:** https://research-paper-agent-ejp7.onrender.com/
+
 ## What it can do
 | Tool | What it does |
 |---|---|
